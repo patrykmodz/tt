@@ -34,13 +34,11 @@ static void handle_ctrl_p(void);
 static void handle_ctrl_n(void);
 static void handle_ctrl_f(void);
 static void handle_ctrl_b(void);
-/* ef-start */
 static void handle_ctrl_a(void);
 static void handle_ctrl_e(void);
 static void handle_ctrl_backspace(void);
 static void handle_meta_f(void);
 static void handle_meta_b(void);
-/* ef-end */
 static void handle_save(void);
 static void handle_enter(void);
 static void handle_tab(void);
@@ -62,11 +60,11 @@ struct editor_row *rows;
 static struct editor_row *saved_rows;
 size_t num_rows;
 static size_t saved_num_rows;
-char key;
+
 void editor_run(void) {
     while(1) {
         editor_refresh_screen();
-        
+        char key;
         int result = editor_read_key(&key);
 
         prompt_clear();
@@ -477,7 +475,6 @@ void handle_ctrl_b(void) {
     }
 }
 
-/*start ef*/
 static void handle_ctrl_a(void) { /* go to start of line */
     cursor_col = 0;
 }
@@ -531,12 +528,10 @@ static void handle_ctrl_backspace(void) {
     }
 }
 
-/*end ef*/
-
 void handle_save(void) {
     if(!current_filename) {
-        bullshit();
-        prompt_message("file saved");
+        if(bullshit())
+            prompt_message("file saved");
     } else {
         save_file(current_filename);
         editor_update_saved_state();
@@ -722,4 +717,5 @@ int bullshit(void) {
     free(full_path);
     return 1;
 }
+
 
