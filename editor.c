@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <limits.h>
 #include <sys/ioctl.h>
+#include <ctype.h>
 
 #include "editor.h"
 #include "file.h"
@@ -24,7 +25,6 @@ static int editor_read_key(char *key);
 static void editor_refresh_screen(void);
 static void editor_clear_screen(void);
 static void editor_draw_rows(void);
-
 static void editor_row_delete_char(struct editor_row *row, int at);
 static void editor_handle_resize(int signal);
 static void editor_free_saved_state(void);
@@ -34,6 +34,13 @@ static void handle_ctrl_p(void);
 static void handle_ctrl_n(void);
 static void handle_ctrl_f(void);
 static void handle_ctrl_b(void);
+/* ef-start */
+static void handle_ctrl_a(void);
+static void handle_ctrl_e(void);
+static void handle_ctrl_backspace(void);
+static void handle_meta_f(void);
+static void handle_meta_b(void);
+/* ef-end */
 static void handle_save(void);
 static void handle_enter(void);
 static void handle_tab(void);
@@ -55,11 +62,11 @@ struct editor_row *rows;
 static struct editor_row *saved_rows;
 size_t num_rows;
 static size_t saved_num_rows;
-
+char key;
 void editor_run(void) {
     while(1) {
         editor_refresh_screen();
-        char key;
+        
         int result = editor_read_key(&key);
 
         prompt_clear();
@@ -74,6 +81,7 @@ void editor_run(void) {
         }
 
         switch(key) {
+            /* key handling */
             case CTRL_P:
                 handle_ctrl_p();
                 break;
@@ -86,6 +94,35 @@ void editor_run(void) {
             case CTRL_B:
                 handle_ctrl_b();
                 break;
+            case CTRL_A:
+                handle_ctrl_a();
+                break;
+            case CTRL_E:
+                handle_ctrl_e();
+                break;
+            /* ALL META KEY BINDING */
+            case ESC: {
+                char meta_key;
+
+                if(editor_read_key(&meta_key) == -1)
+                    break;
+
+                switch(meta_key) {
+                    case 'f':
+                        handle_meta_f();
+                        break;
+                    case 'b':
+                        handle_meta_b();
+                        break;
+                    default:
+                        break;
+                }
+                break;
+            }
+            case CTRL_H: /* careful this fucker and c-backspace send the same byte.
+                            dont use this twice */
+                handle_ctrl_backspace();
+                break;
             case '\r':
             case '\n':
                 handle_enter();
@@ -96,6 +133,7 @@ void editor_run(void) {
             case 127:
                 handle_backspace();
                 break;
+            /* pending stuff */
             case CTRL_X:
                 pend();
                 prompt_message("pend");
@@ -400,6 +438,7 @@ int editor_is_modified(void) {
 }
 
 /* key handling */
+/* movement-keys */
 void handle_ctrl_p(void) {
     if(cursor_row > 0) {
         cursor_row--;
@@ -437,6 +476,62 @@ void handle_ctrl_b(void) {
         preferred_col = cursor_col;
     }
 }
+
+/*start ef*/
+static void handle_ctrl_a(void) { /* go to start of line */
+    cursor_col = 0;
+}
+
+static void handle_ctrl_e(void) { /* go to end of line */
+    cursor_col = rows[cursor_row].size;
+}
+
+static void handle_meta_f(void) { /* move forwards one word */
+    if(cursor_col < rows[cursor_row].size) {
+        unsigned char c = rows[cursor_row].chars[cursor_col];
+        if(isalnum(c)) {
+            while(cursor_col < rows[cursor_row].size &&
+                  isalnum((unsigned char)rows[cursor_row].chars[cursor_col])) {
+                cursor_col++;
+            }
+        } else {
+            cursor_col++;
+        }
+        preferred_col = cursor_col;
+    }
+}
+
+static void handle_meta_b(void) { /* move backwards one word */
+    if(cursor_col > 0) {
+        unsigned char c = rows[cursor_row].chars[cursor_col - 1];
+        if(isalnum(c)) {
+            while(cursor_col > 0 && isalnum((unsigned char)rows[cursor_row].chars[cursor_col - 1])) {
+                cursor_col--;
+            }
+        } else {
+            cursor_col--;
+        }
+        preferred_col = cursor_col;
+    }
+}
+
+static void handle_ctrl_backspace(void) {
+    if(cursor_col > 0) {
+        unsigned char c = rows[cursor_row].chars[cursor_col - 1];
+        if(isalnum(c)) {
+            while(cursor_col > 0 && isalnum((unsigned char)rows[cursor_row].chars[cursor_col - 1])) {
+                editor_row_delete_char(&rows[cursor_row], cursor_col - 1);
+                cursor_col--;
+            }
+        } else {
+            editor_row_delete_char(&rows[cursor_row], cursor_col - 1);
+            cursor_col--;
+        }
+        preferred_col = cursor_col;
+    }
+}
+
+/*end ef*/
 
 void handle_save(void) {
     if(!current_filename) {
@@ -627,3 +722,4 @@ int bullshit(void) {
     free(full_path);
     return 1;
 }
+
