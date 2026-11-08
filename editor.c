@@ -29,6 +29,10 @@ static void editor_row_delete_char(struct editor_row *row, int at);
 static void editor_handle_resize(int signal);
 static void editor_free_saved_state(void);
 
+static void set_mark(void);
+static void draw_mark(int selected);
+static void delete_mark(void);
+
 /* key handling */
 static void handle_ctrl_p(void);
 static void handle_ctrl_n(void);
@@ -47,7 +51,6 @@ static int handle_exit(void);
 static void pend(void);
 static void cancel_pend(void);
 static int bullshit(void); /* for the funsies */
-static void handle_type(void);
 
 int cursor_row;
 int cursor_col;
@@ -55,6 +58,9 @@ int preferred_col;
 int row_offset;
 int col_offset;
 int command_pending;
+int mark_row;
+int mark_col;
+int mark_active;
 
 struct editor_row *rows;
 static struct editor_row *saved_rows;
@@ -123,6 +129,9 @@ void editor_run(void) {
                 break;
             case '\r':
             case '\n':
+                if(mark_active) {
+                    cancel_pend();
+                }
                 handle_enter();
                 break;
             case '\t':
@@ -148,6 +157,10 @@ void editor_run(void) {
                 if(command_pending)
                     handle_save();
                 break;
+            /* kinda pending but not. marking! */
+            case 0x00: /* ctrl space */
+                set_mark();
+                break;
         }
         /* typing */
         if(key >= 32 && key <= 126) {
@@ -165,6 +178,9 @@ void editor_init(void) {
     col_offset = 0;
     cursor_col = 0;
     preferred_col = cursor_col;
+    mark_row = 0;
+    mark_col = 0;
+    mark_active = 0;
 
     struct sigaction action = {0};
     action.sa_handler = editor_handle_resize;
@@ -267,7 +283,44 @@ void editor_draw_rows(void) {
                 if(visible > window.ws_col)
                     visible = window.ws_col;
 
-                printf("%.*s", visible, row->chars + col_offset);
+                for(int j = 0; j < visible; j++) {
+                    int file_col = j + col_offset;
+                    int selected = 0;
+
+                    if(mark_active) {
+                        int start_row = mark_row;
+                        int start_col = mark_col;
+                        int end_row = cursor_row;
+                        int end_col = cursor_col;
+
+                        /* normalise selection direction */
+                        if(start_row > end_row ||
+                           (start_row == end_row && start_col > end_col)) {
+                            start_row = cursor_row;
+                            start_col = cursor_col;
+                            end_row = mark_row;
+                            end_col = mark_col;
+                        }
+
+                        if(file_row >= start_row && file_row <= end_row) {
+                            if(start_row == end_row) {
+                                selected = file_col >= start_col &&
+                                           file_col < end_col;
+                            } else if(file_row == start_row) {
+                                selected = file_col >= start_col;
+                            } else if(file_row == end_row) {
+                                selected = file_col < end_col;
+                            } else {
+                                selected = 1;
+                            }
+                        }
+                    }
+
+                    draw_mark(selected);
+                    putchar(row->chars[file_col]);
+                }
+
+                printf("\x1b[0m");
             }
         } else {
             printf("~");
@@ -276,6 +329,8 @@ void editor_draw_rows(void) {
         if(i < window.ws_row - 3)
             printf("\r\n");
     }
+
+    printf("\x1b[0m");
 }
 
 void editor_row_init(struct editor_row *row) {
@@ -513,6 +568,10 @@ static void handle_meta_b(void) { /* move backwards one word */
 }
 
 static void handle_ctrl_backspace(void) {
+    if(mark_active) {
+        delete_mark();
+        return;
+    }
     if(cursor_col > 0) {
         unsigned char c = rows[cursor_row].chars[cursor_col - 1];
         if(isalnum(c)) {
@@ -526,6 +585,63 @@ static void handle_ctrl_backspace(void) {
         }
         preferred_col = cursor_col;
     }
+}
+
+/* highlighting */
+static void set_mark(void) {
+    mark_row = cursor_row;
+    mark_col = cursor_col;
+    mark_active = 1;
+    prompt_message("set mark");
+}
+
+static void draw_mark(int selected) {
+    if(selected) {
+        printf("\x1b[38;2;255;255;255;48;2;65;65;65m");
+    } else {
+        printf("\x1b[0m");
+    }
+}
+
+static void delete_mark(void) {
+    int start_row = mark_row;
+    int start_col = mark_col;
+    int end_row = cursor_row;
+    int end_col = cursor_col;
+    /* normalise selection direction so start is always before end */
+    if(start_row > end_row || (start_row == end_row && start_col > end_col)) {
+        start_row = cursor_row;
+        start_col = cursor_col;
+        end_row = mark_row;
+        end_col = mark_col;
+    }
+    /* delete selected characters within a single row */
+    if(start_row == end_row) {
+        while(start_col < end_col) {
+            editor_row_delete_char(&rows[start_row], start_col);
+            end_col--;
+        }
+    } else {
+        struct editor_row *first = &rows[start_row];
+        struct editor_row *last = &rows[end_row];
+
+        /* remove selected characters from the first row */
+        while(first->size > start_col) {
+            editor_row_delete_char(first, start_col);
+        }
+        /* append text after the selection */
+        for(int i = end_col; i < last->size; i++) {
+            editor_row_insert_char(first, first->size, last->chars[i]);
+        }
+        /* delete rows merged into the first row */
+        for(int i = start_row + 1; i <= end_row; i++) {
+            editor_delete_row(start_row + 1);
+        }
+    }
+    cursor_row = start_row;
+    cursor_col = start_col;
+    preferred_col = cursor_col;
+    mark_active = 0;
 }
 
 void handle_save(void) {
@@ -574,6 +690,10 @@ void handle_tab(void) {
 }
 
 void handle_backspace(void) {
+    if(mark_active) {
+        delete_mark();
+        return;
+    }
     if(cursor_col > 0) {
         cursor_col--;
         preferred_col = cursor_col;
@@ -631,6 +751,7 @@ void pend(void) {
 
 void cancel_pend(void) {
     command_pending = 0;
+    mark_active = 0;
 }
 
 /* all bullshit is: saved_as_prompt its also slightly vibecoded hehe*/
