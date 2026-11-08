@@ -53,6 +53,9 @@ static void pend(void);
 static void cancel_pend(void);
 static int bullshit(void); /* for the funsies */
 
+/* bs custom funcs */
+static void delete_current_line(void);
+
 int cursor_row;
 int cursor_col;
 int preferred_col;
@@ -102,6 +105,7 @@ void editor_run(void) {
             case CTRL_A:
                 if(command_pending) {
                     select_all();
+                    prompt_message("select all");
                 } else {
                     handle_ctrl_a();
                 }
@@ -153,6 +157,13 @@ void editor_run(void) {
             case CTRL_C:
                 if(handle_exit())
                     return;
+                    break;
+            case CTRL_D:
+                if(command_pending) {
+                    /* this is more just for me as i have this in emacs lisp */
+                    delete_current_line();
+                    prompt_message("delete current line");
+                }
                 break;
             case CTRL_G:
                 cancel_pend();
@@ -657,6 +668,25 @@ static void delete_mark(void) {
     cursor_row = start_row;
     cursor_col = start_col;
     preferred_col = cursor_col;
+    mark_active = 0;
+}
+
+static void delete_current_line(void) {
+    struct editor_row *row = &rows[cursor_row];
+
+    if(cursor_row < num_rows - 1) {
+        editor_delete_row(cursor_row);
+    } else if(cursor_row > 0) {
+        editor_delete_row(cursor_row);
+        cursor_row--;
+    } else {
+        while(row->size > 0) {
+            editor_row_delete_char(row, 0);
+        }
+    }
+
+    cursor_col = 0;
+    preferred_col = 0;
     mark_active = 0;
 }
 
