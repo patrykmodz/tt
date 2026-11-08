@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <limits.h>
 #include <sys/ioctl.h>
+#include <ctype.h>
 
 #include "editor.h"
 #include "file.h"
@@ -24,16 +25,25 @@ static int editor_read_key(char *key);
 static void editor_refresh_screen(void);
 static void editor_clear_screen(void);
 static void editor_draw_rows(void);
-
 static void editor_row_delete_char(struct editor_row *row, int at);
 static void editor_handle_resize(int signal);
 static void editor_free_saved_state(void);
+
+static void set_mark(void);
+static void draw_mark(int selected);
+static void delete_mark(void);
 
 /* key handling */
 static void handle_ctrl_p(void);
 static void handle_ctrl_n(void);
 static void handle_ctrl_f(void);
 static void handle_ctrl_b(void);
+static void handle_ctrl_a(void);
+static void select_all(void);
+static void handle_ctrl_e(void);
+static void handle_ctrl_backspace(void);
+static void handle_meta_f(void);
+static void handle_meta_b(void);
 static void handle_save(void);
 static void handle_enter(void);
 static void handle_tab(void);
@@ -42,7 +52,9 @@ static int handle_exit(void);
 static void pend(void);
 static void cancel_pend(void);
 static int bullshit(void); /* for the funsies */
-static void handle_type(void);
+
+/* bs custom funcs */
+static void delete_current_line(void);
 
 int cursor_row;
 int cursor_col;
@@ -50,6 +62,9 @@ int preferred_col;
 int row_offset;
 int col_offset;
 int command_pending;
+int mark_row;
+int mark_col;
+int mark_active;
 
 struct editor_row *rows;
 static struct editor_row *saved_rows;
@@ -74,6 +89,7 @@ void editor_run(void) {
         }
 
         switch(key) {
+            /* key handling */
             case CTRL_P:
                 handle_ctrl_p();
                 break;
@@ -86,8 +102,45 @@ void editor_run(void) {
             case CTRL_B:
                 handle_ctrl_b();
                 break;
+            case CTRL_A:
+                if(command_pending) {
+                    select_all();
+                    prompt_message("select all");
+                } else {
+                    handle_ctrl_a();
+                }
+                break;
+            case CTRL_E:
+                handle_ctrl_e();
+                break;
+            /* ALL META KEY BINDING */
+            case ESC: {
+                char meta_key;
+
+                if(editor_read_key(&meta_key) == -1)
+                    break;
+
+                switch(meta_key) {
+                    case 'f':
+                        handle_meta_f();
+                        break;
+                    case 'b':
+                        handle_meta_b();
+                        break;
+                    default:
+                        break;
+                }
+                break;
+            }
+            case CTRL_H: /* careful this fucker and c-backspace send the same byte.
+                            dont use this twice */
+                handle_ctrl_backspace();
+                break;
             case '\r':
             case '\n':
+                if(mark_active) {
+                    cancel_pend();
+                }
                 handle_enter();
                 break;
             case '\t':
@@ -96,6 +149,7 @@ void editor_run(void) {
             case 127:
                 handle_backspace();
                 break;
+            /* pending stuff */
             case CTRL_X:
                 pend();
                 prompt_message("pend");
@@ -103,6 +157,13 @@ void editor_run(void) {
             case CTRL_C:
                 if(handle_exit())
                     return;
+                    break;
+            case CTRL_D:
+                if(command_pending) {
+                    /* this is more just for me as i have this in emacs lisp */
+                    delete_current_line();
+                    prompt_message("delete current line");
+                }
                 break;
             case CTRL_G:
                 cancel_pend();
@@ -111,6 +172,10 @@ void editor_run(void) {
             case CTRL_S:
                 if(command_pending)
                     handle_save();
+                break;
+            /* kinda pending but not. marking! */
+            case 0x00: /* ctrl space */
+                set_mark();
                 break;
         }
         /* typing */
@@ -129,6 +194,9 @@ void editor_init(void) {
     col_offset = 0;
     cursor_col = 0;
     preferred_col = cursor_col;
+    mark_row = 0;
+    mark_col = 0;
+    mark_active = 0;
 
     struct sigaction action = {0};
     action.sa_handler = editor_handle_resize;
@@ -231,7 +299,44 @@ void editor_draw_rows(void) {
                 if(visible > window.ws_col)
                     visible = window.ws_col;
 
-                printf("%.*s", visible, row->chars + col_offset);
+                for(int j = 0; j < visible; j++) {
+                    int file_col = j + col_offset;
+                    int selected = 0;
+
+                    if(mark_active) {
+                        int start_row = mark_row;
+                        int start_col = mark_col;
+                        int end_row = cursor_row;
+                        int end_col = cursor_col;
+
+                        /* normalise selection direction */
+                        if(start_row > end_row ||
+                           (start_row == end_row && start_col > end_col)) {
+                            start_row = cursor_row;
+                            start_col = cursor_col;
+                            end_row = mark_row;
+                            end_col = mark_col;
+                        }
+
+                        if(file_row >= start_row && file_row <= end_row) {
+                            if(start_row == end_row) {
+                                selected = file_col >= start_col &&
+                                           file_col < end_col;
+                            } else if(file_row == start_row) {
+                                selected = file_col >= start_col;
+                            } else if(file_row == end_row) {
+                                selected = file_col < end_col;
+                            } else {
+                                selected = 1;
+                            }
+                        }
+                    }
+
+                    draw_mark(selected);
+                    putchar(row->chars[file_col]);
+                }
+
+                printf("\x1b[0m");
             }
         } else {
             printf("~");
@@ -240,6 +345,8 @@ void editor_draw_rows(void) {
         if(i < window.ws_row - 3)
             printf("\r\n");
     }
+
+    printf("\x1b[0m");
 }
 
 void editor_row_init(struct editor_row *row) {
@@ -400,6 +507,7 @@ int editor_is_modified(void) {
 }
 
 /* key handling */
+/* movement-keys */
 void handle_ctrl_p(void) {
     if(cursor_row > 0) {
         cursor_row--;
@@ -438,10 +546,154 @@ void handle_ctrl_b(void) {
     }
 }
 
+static void handle_ctrl_a(void) { /* go to start of line */
+    cursor_col = 0;
+}
+
+static void select_all(void) {
+    mark_row = 0;
+    mark_col = 0;
+
+    cursor_row = num_rows - 1;
+    cursor_col = rows[cursor_row].size;
+
+    preferred_col = cursor_col;
+    mark_active = 1;
+}
+
+static void handle_ctrl_e(void) { /* go to end of line */
+    cursor_col = rows[cursor_row].size;
+}
+
+static void handle_meta_f(void) { /* move forwards one word */
+    if(cursor_col < rows[cursor_row].size) {
+        unsigned char c = rows[cursor_row].chars[cursor_col];
+        if(isalnum(c)) {
+            while(cursor_col < rows[cursor_row].size &&
+                  isalnum((unsigned char)rows[cursor_row].chars[cursor_col])) {
+                cursor_col++;
+            }
+        } else {
+            cursor_col++;
+        }
+        preferred_col = cursor_col;
+    }
+}
+
+static void handle_meta_b(void) { /* move backwards one word */
+    if(cursor_col > 0) {
+        unsigned char c = rows[cursor_row].chars[cursor_col - 1];
+        if(isalnum(c)) {
+            while(cursor_col > 0 && isalnum((unsigned char)rows[cursor_row].chars[cursor_col - 1])) {
+                cursor_col--;
+            }
+        } else {
+            cursor_col--;
+        }
+        preferred_col = cursor_col;
+    }
+}
+
+static void handle_ctrl_backspace(void) {
+    if(mark_active) {
+        delete_mark();
+        return;
+    }
+    if(cursor_col > 0) {
+        unsigned char c = rows[cursor_row].chars[cursor_col - 1];
+        if(isalnum(c)) {
+            while(cursor_col > 0 && isalnum((unsigned char)rows[cursor_row].chars[cursor_col - 1])) {
+                editor_row_delete_char(&rows[cursor_row], cursor_col - 1);
+                cursor_col--;
+            }
+        } else {
+            editor_row_delete_char(&rows[cursor_row], cursor_col - 1);
+            cursor_col--;
+        }
+        preferred_col = cursor_col;
+    }
+}
+
+/* highlighting */
+static void set_mark(void) {
+    mark_row = cursor_row;
+    mark_col = cursor_col;
+    mark_active = 1;
+    prompt_message("set mark");
+}
+
+static void draw_mark(int selected) {
+    if(selected) {
+        printf("\x1b[38;2;255;255;255;48;2;65;65;65m");
+    } else {
+        printf("\x1b[0m");
+    }
+}
+
+static void delete_mark(void) {
+    int start_row = mark_row;
+    int start_col = mark_col;
+    int end_row = cursor_row;
+    int end_col = cursor_col;
+    /* normalise selection direction so start is always before end */
+    if(start_row > end_row || (start_row == end_row && start_col > end_col)) {
+        start_row = cursor_row;
+        start_col = cursor_col;
+        end_row = mark_row;
+        end_col = mark_col;
+    }
+    /* delete selected characters within a single row */
+    if(start_row == end_row) {
+        while(start_col < end_col) {
+            editor_row_delete_char(&rows[start_row], start_col);
+            end_col--;
+        }
+    } else {
+        struct editor_row *first = &rows[start_row];
+        struct editor_row *last = &rows[end_row];
+
+        /* remove selected characters from the first row */
+        while(first->size > start_col) {
+            editor_row_delete_char(first, start_col);
+        }
+        /* append text after the selection */
+        for(int i = end_col; i < last->size; i++) {
+            editor_row_insert_char(first, first->size, last->chars[i]);
+        }
+        /* delete rows merged into the first row */
+        for(int i = start_row + 1; i <= end_row; i++) {
+            editor_delete_row(start_row + 1);
+        }
+    }
+    cursor_row = start_row;
+    cursor_col = start_col;
+    preferred_col = cursor_col;
+    mark_active = 0;
+}
+
+static void delete_current_line(void) {
+    struct editor_row *row = &rows[cursor_row];
+
+    if(cursor_row < num_rows - 1) {
+        editor_delete_row(cursor_row);
+    } else if(cursor_row > 0) {
+        editor_delete_row(cursor_row);
+        cursor_row--;
+    } else {
+        while(row->size > 0) {
+            editor_row_delete_char(row, 0);
+        }
+    }
+
+    cursor_col = 0;
+    preferred_col = 0;
+    mark_active = 0;
+}
+
 void handle_save(void) {
     if(!current_filename) {
-        bullshit();
-        prompt_message("file saved");
+        if(bullshit())
+            prompt_message("file saved");
     } else {
         save_file(current_filename);
         editor_update_saved_state();
@@ -484,6 +736,10 @@ void handle_tab(void) {
 }
 
 void handle_backspace(void) {
+    if(mark_active) {
+        delete_mark();
+        return;
+    }
     if(cursor_col > 0) {
         cursor_col--;
         preferred_col = cursor_col;
@@ -541,6 +797,7 @@ void pend(void) {
 
 void cancel_pend(void) {
     command_pending = 0;
+    mark_active = 0;
 }
 
 /* all bullshit is: saved_as_prompt its also slightly vibecoded hehe*/
@@ -627,3 +884,5 @@ int bullshit(void) {
     free(full_path);
     return 1;
 }
+
+
