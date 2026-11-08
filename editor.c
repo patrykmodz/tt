@@ -39,6 +39,7 @@ static void handle_ctrl_n(void);
 static void handle_ctrl_f(void);
 static void handle_ctrl_b(void);
 static void handle_ctrl_a(void);
+static void select_all(void);
 static void handle_ctrl_e(void);
 static void handle_ctrl_backspace(void);
 static void handle_meta_f(void);
@@ -99,7 +100,11 @@ void editor_run(void) {
                 handle_ctrl_b();
                 break;
             case CTRL_A:
-                handle_ctrl_a();
+                if(command_pending) {
+                    select_all();
+                } else {
+                    handle_ctrl_a();
+                }
                 break;
             case CTRL_E:
                 handle_ctrl_e();
@@ -532,6 +537,17 @@ void handle_ctrl_b(void) {
 
 static void handle_ctrl_a(void) { /* go to start of line */
     cursor_col = 0;
+}
+
+static void select_all(void) {
+    mark_row = 0;
+    mark_col = 0;
+
+    cursor_row = num_rows - 1;
+    cursor_col = rows[cursor_row].size;
+
+    preferred_col = cursor_col;
+    mark_active = 1;
 }
 
 static void handle_ctrl_e(void) { /* go to end of line */
